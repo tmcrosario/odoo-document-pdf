@@ -69,10 +69,13 @@ class Document(models.Model):
                 want = fname in names
                 if want != doc.has_pdf:
                     (to_true if want else to_false).append(doc.id)
-            if to_true:
-                self.browse(to_true).write({"has_pdf": True})
-            if to_false:
-                self.browse(to_false).write({"has_pdf": False})
+            # SQL keeps write_date and the audit log for real user changes
+            for value, ids in ((True, to_true), (False, to_false)):
+                if ids:
+                    self.env.cr.execute(
+                        "UPDATE tmc_document SET has_pdf = %s WHERE id = ANY(%s)",
+                        [value, ids],
+                    )
             # Bound memory at 200k scale: drop the per-period recordset cache
             self.env.invalidate_all()
 
