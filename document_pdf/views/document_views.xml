@@ -6,7 +6,7 @@
         <field name="model">tmc.document</field>
         <field name="inherit_id" ref="tmc.document_view_form" />
         <field name="arch" type="xml">
-            <button name="highlights_count_button" position="before">
+            <button name="action_open_highlights" position="before">
                 <field name="pdf_url" invisible="True" />
             </button>
             <xpath expr="//sheet" position="after">

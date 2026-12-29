@@ -1,6 +1,9 @@
+import logging
 import os
 
 from odoo import api, fields, models
+
+_logger = logging.getLogger(__name__)
 
 
 class Document(models.Model):
@@ -46,12 +49,16 @@ class Document(models.Model):
             .sudo()
             .get_param("tmc.document.repository_path")
         )
-        if not base_path:
+        # An unmounted share must not clear every flag
+        if not (base_path and os.path.isdir(base_path)):
+            _logger.warning("PDF repository not available: %s", base_path)
             return
+        self.flush_model(["name", "period", "has_pdf"])
         self.env.cr.execute(
             "SELECT DISTINCT period FROM tmc_document WHERE period IS NOT NULL"
         )
-        for (period,) in self.env.cr.fetchall():
+        periods = [period for (period,) in self.env.cr.fetchall()]
+        for period in periods:
             folder = base_path + str(period) + "/"
             # One readdir per period off-request instead of a stat per row
             try:
@@ -60,24 +67,31 @@ class Document(models.Model):
                 # Period folder not created yet: no PDFs for it
                 names = set()
             except OSError:
-                # Mount/IO blip: skip so it does not clear every flag
+                _logger.warning("Cannot read %s, period skipped", folder)
                 continue
-            docs = self.search([("period", "=", period)])
-            to_true, to_false = [], []
-            for doc in docs:
-                fname = (doc.name or "").replace("/", "-") + ".pdf"
-                want = fname in names
-                if want != doc.has_pdf:
-                    (to_true if want else to_false).append(doc.id)
-            # SQL keeps write_date and the audit log for real user changes
-            for value, ids in ((True, to_true), (False, to_false)):
-                if ids:
-                    self.env.cr.execute(
-                        "UPDATE tmc_document SET has_pdf = %s WHERE id = ANY(%s)",
-                        [value, ids],
-                    )
-            # Bound memory at 200k scale: drop the per-period recordset cache
-            self.env.invalidate_all()
+            self._update_has_pdf(period, names)
+            # Keeps the finished periods if the cron runs out of time
+            self.env["ir.cron"]._commit_progress(1)
+
+    def _update_has_pdf(self, period, names):
+        """Flag the documents of one period, without loading them as records."""
+        self.env.cr.execute(
+            "SELECT id, name, has_pdf FROM tmc_document WHERE period = %s",
+            [period],
+        )
+        changed = {True: [], False: []}
+        for document_id, name, has_pdf in self.env.cr.fetchall():
+            want = (name or "").replace("/", "-") + ".pdf" in names
+            if want != bool(has_pdf):
+                changed[want].append(document_id)
+        # SQL keeps write_date and the audit log for real user changes
+        for value, ids in changed.items():
+            if ids:
+                self.env.cr.execute(
+                    "UPDATE tmc_document SET has_pdf = %s WHERE id = ANY(%s)",
+                    [value, ids],
+                )
+                self.invalidate_model(["has_pdf"])
 
     def open_pdf(self):
         self.ensure_one()
